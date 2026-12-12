@@ -1913,6 +1913,7 @@ impl Hub {
             .text_color(rgb(if selected { 0xf5f3ee } else { 0xc3cdd1 }))
             .bg(if selected { rgba((self.appearance.accent << 8) | 0x30) } else { rgba(0x00000000) })
             .hover(|style| style.bg(rgba(0xffffff12)))
+            .active(|style| style.bg(rgba(0xffffff1e)))
     }
 
     fn sidebar(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1949,7 +1950,7 @@ impl Hub {
                     .child(div().px_1p5().rounded_sm().border_1().border_color(rgba(0xffffff24)).text_xs().child(shortcut))
                     .on_click(cx.listener(|view, _, window, cx| view.open_search(window, cx))),
             )
-            .child(div().px_3().pb_1().child(heading("Browse")))
+            .child(div().px_3().pb_1().child(heading("Library")))
             .child(
                 self.ring(self.nav_row("nav-home", home), focused(0))
                     .child(icon("home", 18., tone(home)))
@@ -1963,7 +1964,7 @@ impl Hub {
                 self.ring(self.nav_row("nav-all", all), focused(1))
                     .child(icon("library", 18., tone(all)))
                     .child(div().flex_1().child("All games"))
-                    .child(div().text_xs().text_color(rgb(MUTED)).child(self.games.len().to_string()))
+                    .child(div().text_xs().text_color(rgb(MUTED)).child(if self.scanned { self.games.len().to_string() } else { "…".into() }))
                     .on_click(cx.listener(|view, _, _, cx| {
                         view.view = View::Library;
                         view.system = None;
@@ -1982,8 +1983,7 @@ impl Hub {
                         cx.notify();
                     }))
             })
-            // Divides the pages from the systems below.
-            .child(div().mx_3().my_2().h(px(1.)).bg(rgba(0xffffff1a)));
+            .child(div().px_3().pt_3().pb_1().child(heading("Systems")));
         // The game list scrolls on its own; the sidebar around it doesn't.
         let nav = nav.flex_1().min_h_0().child(self.side_list(cx));
         div()
@@ -2651,11 +2651,6 @@ impl Hub {
         played.into_iter().take(12).map(|(_, i)| i).collect()
     }
 
-    /// Systems that have games (the Systems row).
-    fn home_systems(&self) -> Vec<&System> {
-        self.systems.iter().filter(|s| self.games.iter().any(|g| g.system == s.id)).collect()
-    }
-
     /// Favorite games in library order (the Favorites row).
     /// The whole banner, never cropped: shrunk to fit the hero, on its own edge color so the bars don't show.
     fn banner_art(&self) -> AnyElement {
@@ -2679,12 +2674,13 @@ impl Hub {
     }
 
     fn home_row_len(&self, row: usize) -> usize {
-        if row < 2 { self.home_games(row).len() } else { self.home_systems().len() }
+        // An empty library has one stop: the "Open Settings" button of the empty state.
+        if row == 0 && self.scanned && self.games.is_empty() { 1 } else if row < 2 { self.home_games(row).len() } else { 0 }
     }
 
     /// First Home row with something in it, for entering Home with the controller.
     fn enter_home(&mut self) {
-        if let Some(row) = (0..3).find(|&r| self.home_row_len(r) > 0) {
+        if let Some(row) = (0..2).find(|&r| self.home_row_len(r) > 0) {
             self.focus = Focus::Home(row, 0);
             self.home_scroll[row].scroll_to_item(0);
             self.scroll_home_to(row);
@@ -2693,8 +2689,8 @@ impl Hub {
 
     /// Scrolls Home so row `row` is visible; the top row also brings the hero back into view.
     fn scroll_home_to(&self, row: usize) {
-        // Page children: hero, divider, then each row that's shown (Systems always is).
-        let shown: Vec<usize> = (0..3).filter(|&r| r == 2 || self.home_row_len(r) > 0).collect();
+        // Page children: hero, divider, then each row that's shown.
+        let shown: Vec<usize> = (0..2).filter(|&r| self.home_row_len(r) > 0).collect();
         let pos = shown.iter().position(|&r| r == row).unwrap_or(0);
         self.home_page_scroll.scroll_to_item(if pos == 0 { 0 } else { 2 + pos });
         if pos > 0 && pos + 1 == shown.len() {
@@ -2717,7 +2713,7 @@ impl Hub {
                 let other = if action == Pad::Up {
                     (0..row).rev().find(|&r| self.home_row_len(r) > 0)
                 } else {
-                    (row + 1..3).find(|&r| self.home_row_len(r) > 0)
+                    (row + 1..2).find(|&r| self.home_row_len(r) > 0)
                 };
                 if let Some(other) = other {
                     let col = col.min(self.home_row_len(other) - 1);
@@ -2726,21 +2722,18 @@ impl Hub {
                     self.scroll_home_to(other);
                 }
             }
-            Pad::Confirm if row < 2 => {
+            Pad::Confirm if self.games.is_empty() => {
+                self.settings_cat = 0;
+                self.settings_open = true;
+            }
+            Pad::Confirm => {
                 if let Some(&game) = self.home_games(row).get(col) {
                     self.play(game, cx);
                 }
             }
-            Pad::Options if row < 2 => {
+            Pad::Options => {
                 if let Some(&game) = self.home_games(row).get(col) {
                     self.open_details(game, cx);
-                }
-            }
-            Pad::Confirm => {
-                if let Some(id) = self.home_systems().get(col).map(|s| s.id.clone()) {
-                    self.show(&MenuItem::Library(Some(id)));
-                    self.focus = Focus::Grid;
-                    self.move_selection(0, cx);
                 }
             }
             _ => {}
@@ -2927,6 +2920,42 @@ impl Hub {
         div().id("skeleton").size_full().overflow_hidden().bg(self.appearance.fill(0x0c1417)).child(content)
     }
 
+    /// First run or a wrong folder: say what to do next, with a button the controller can press.
+    fn empty_state(&self, cx: &mut Context<Self>) -> Div {
+        let step = |n: &str, text: &str| {
+            div().flex().gap_3().child(div().w(px(20.)).text_color(rgb(MUTED)).child(n.to_owned())).child(div().child(text.to_owned()))
+        };
+        div()
+            .p_8()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child("No games found"))
+            .child(div().text_color(rgb(MUTED)).child(format!("EmuHub looked in {} and found nothing it can launch.", self.config.roms_dir.display())))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(step("1", "Set your Emulation folder in Settings (ROMs go in one subfolder per system)."))
+                    .child(step("2", "Come back and press Rescan, or add a PC games folder."))
+                    .child(step("3", "Install RetroArch cores or emulators under Cores and Emulators.")),
+            )
+            .child(
+                div().flex().gap_3().child(
+                    self.ring(div().id("empty-settings").px_4().h(px(36.)).flex().items_center().rounded_md().cursor_pointer(), self.focus == Focus::Home(0, 0))
+                        .bg(rgba((self.appearance.accent << 8) | 0x40))
+                        .hover(|style| style.bg(rgba((self.appearance.accent << 8) | 0x60)))
+                        .child("Open Settings")
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.settings_cat = 0;
+                            view.settings_open = true;
+                            cx.notify();
+                        })),
+                ).child(Button::new("empty-rescan").label("Rescan").on_click(cx.listener(|view, _, _, cx| view.rescan(cx)))),
+            )
+    }
+
     fn home_page(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let recent = self.recent();
         let favorites = self.favorite_games();
@@ -2993,7 +3022,7 @@ impl Hub {
             ),
             None => (
                 "Welcome to EmuHub".to_owned(),
-                div().text_color(rgb(MUTED)).text_center().child("Games you play show up here. Pick one from All games to start."),
+                div().text_color(rgb(MUTED)).text_center().child("Games you play show up here. Pick one from the sidebar to start."),
             ),
         };
         // The hero stays solid; the rows below are see-through to the window's background, like the library.
@@ -3029,33 +3058,6 @@ impl Hub {
             div().px_6().pt_5().pb_2().child(title)
         };
 
-        let mut systems_row = div().id("systems-row").flex().gap_4().px_6().pb_6().overflow_x_scroll().track_scroll(&self.home_scroll[2]);
-        for (col, system) in self.home_systems().into_iter().enumerate() {
-            let count = self.games.iter().filter(|g| g.system == system.id).count();
-            let id = system.id.clone();
-            systems_row = systems_row.child(
-                self.ring(div().id(("system", col)).w(px(150.)).h(px(72.)).flex_none().rounded_lg(), self.focus == Focus::Home(2, col))
-                    .cursor_pointer()
-                    .bg(rgba(0xffffff0a))
-                    .hover(|style| style.bg(rgba(0xffffff14)))
-                    .p_3()
-                    .flex()
-                    .flex_col()
-                    .justify_center()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(div().truncate().child(system.name.clone()))
-                            .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{count} game{}", if count == 1 { "" } else { "s" }))),
-                    )
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.show(&MenuItem::Library(Some(id.clone())));
-                        cx.notify();
-                    })),
-            );
-        }
-
         let focused_name = |row: usize, games: &[usize]| match self.focus {
             Focus::Home(r, c) if r == row => games.get(c).map(|&i| self.games[i].name.clone()),
             _ => None,
@@ -3074,7 +3076,10 @@ impl Hub {
                 page = page.child(div().child(row_title(title, focused_name(row, games).as_deref())).child(self.game_row(row, games, cx)));
             }
         }
-        page.child(div().child(row_title("Systems", None)).child(systems_row))
+        if self.scanned && self.games.is_empty() {
+            page = page.child(self.empty_state(cx));
+        }
+        page
     }
 
     // ---- button hints -----------------------------------------------------
