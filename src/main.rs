@@ -91,6 +91,10 @@ enum Setting {
     EmulatorFolder(usize),
     /// Install the newer EmuHub (or open the Releases page when this copy can't update itself).
     Update,
+    /// Save the RomM address and token, then fetch the server's game list.
+    RommSync,
+    /// Turn RomM save syncing on or off.
+    RommSaves,
 }
 
 /// The full-screen game page (right-click or Options). `focus` walks Play, Favorite, Change cover, Back, then the cover choices.
@@ -137,42 +141,51 @@ enum LibRow {
     Game(usize),
 }
 
-/// The Settings popup's categories; Paths needs a keyboard, so it has no controller buttons.
-const SETTING_CATEGORIES: [&str; 5] = ["Setup", "Cores", "Emulators", "Appearance", "Paths"];
+/// The Settings popup's categories (name, icon), like macOS System Settings; a line is drawn before each index in CATEGORY_BREAKS.
+const SETTING_CATEGORIES: [(&str, &str); 9] = [
+    ("Library", "folder"),
+    ("RetroArch", "gamepad"),
+    ("Cores", "terminal"),
+    ("Emulators", "play"),
+    ("Art", "image"),
+    ("RomM", "cloud"),
+    ("Appearance", "settings"),
+    ("Advanced", "edit"),
+    ("About", "info"),
+];
+const CATEGORY_BREAKS: [usize; 2] = [4, 6];
 
 /// emu::all_cores(), parsed once: settings_items() runs for every Settings button drawn.
 static CORES: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(emu::all_cores);
 /// The cores Install all gets: each system's own, plus the Zapper core.
 static MAIN_CORES: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(emu::needed_cores);
 
-/// (category, row in that category's card) of a Settings button.
+/// (category, section in that category) of a Settings button; the lists (Cores, Emulators) use their row.
 fn setting_place(setting: Setting) -> (usize, usize) {
     match setting {
-        Setting::EmulationFolder => (0, 0),
-        Setting::RomFolders => (0, 1),
-        Setting::RetroArch => (0, 2),
-        Setting::CoreList | Setting::Cores => (0, 3),
-        // Row 4 is BIOS files, which has no button.
-        Setting::SteamGames => (0, 5),
-        Setting::AddPcFolder | Setting::ClearPcFolders => (0, 6),
-        Setting::UnhideGames => (0, 7),
-        Setting::LaunchBox => (0, 8),
-        Setting::Core(i) => (1, i),
-        Setting::EmulatorFolder(i) | Setting::PickEmulator(i) | Setting::EmulatorSite(i) => (2, i),
-        Setting::Palette(_) => (3, 0),
-        Setting::Backdrop(_) => (3, 1),
-        Setting::SquareCovers(_) => (3, 2),
-        Setting::Update => (3, 3),
+        Setting::EmulationFolder | Setting::RomFolders | Setting::AddPcFolder | Setting::ClearPcFolders => (0, 0),
+        Setting::SteamGames | Setting::UnhideGames => (0, 1),
+        Setting::RetroArch | Setting::CoreList | Setting::Cores => (1, 0),
+        Setting::Core(i) => (2, i),
+        Setting::EmulatorFolder(i) | Setting::PickEmulator(i) | Setting::EmulatorSite(i) => (3, i),
+        Setting::LaunchBox => (4, 0),
+        Setting::RommSync => (5, 0),
+        Setting::RommSaves => (5, 1),
+        Setting::Palette(_) => (6, 0),
+        Setting::Backdrop(_) | Setting::SquareCovers(_) => (6, 1),
+        Setting::Update => (8, 0),
     }
 }
 
-/// The Settings buttons a controller can reach, in on-screen order: Setup, Cores, Emulators, Appearance.
+/// The Settings buttons a controller can reach, in on-screen order (category by category).
 fn settings_items() -> Vec<Setting> {
-    let mut items = vec![Setting::EmulationFolder, Setting::RomFolders, Setting::RetroArch, Setting::CoreList, Setting::Cores, Setting::SteamGames, Setting::AddPcFolder, Setting::ClearPcFolders, Setting::UnhideGames, Setting::LaunchBox];
+    let mut items = vec![Setting::EmulationFolder, Setting::RomFolders, Setting::AddPcFolder, Setting::ClearPcFolders, Setting::SteamGames, Setting::UnhideGames];
+    items.extend([Setting::RetroArch, Setting::CoreList, Setting::Cores]);
     items.extend((0..CORES.len()).map(Setting::Core));
     for i in 0..emu::EMULATORS.len() {
         items.extend([Setting::EmulatorFolder(i), Setting::PickEmulator(i), Setting::EmulatorSite(i)]);
     }
+    items.extend([Setting::LaunchBox, Setting::RommSync, Setting::RommSaves]);
     items.extend((0..PALETTES.len()).map(Setting::Palette));
     items.extend([appearance::Backdrop::Solid, appearance::Backdrop::Color, appearance::Backdrop::Cover].map(Setting::Backdrop));
     items.extend([Setting::SquareCovers(false), Setting::SquareCovers(true)]);
@@ -307,6 +320,16 @@ fn tile(name: &str, size: f32) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(px(size * 0.42))
         .child(name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default())
+}
+
+/// A titled group of settings, like a System Settings section: small heading over its card.
+fn section(title: &str, body: Div) -> Div {
+    div().flex().flex_col().flex_none().gap_2().child(heading(title)).child(body)
+}
+
+/// A category's sections, stacked; scroll_to_item(n) brings section n into view.
+fn sections() -> Div {
+    div().flex().flex_col().gap_5()
 }
 
 fn heading(text: &str) -> Div {
@@ -785,7 +808,7 @@ impl Hub {
                 let config = self.config.clone();
                 // Best effort: a failed upload just waits for the next session.
                 std::thread::spawn(move || {
-                    let _ = romm::upload_save(&config, &remote, &game);
+                    let _ = romm::push_save(&config, &remote, &game);
                 });
             }
             self.playtime = emu::load_playtime();
@@ -829,7 +852,7 @@ impl Hub {
         }
         if let Some(remote) = self.remote.get(&game.path) {
             // Brief and best effort: the call times out quickly when the server is unreachable.
-            let _ = romm::restore_save(&self.config, remote, game);
+            let _ = romm::pull_save(&self.config, remote, game);
         }
         self.message = match emu::launch(&self.config, game) {
             Ok(running) => {
@@ -1683,6 +1706,11 @@ impl Hub {
                 .detach();
             }
             Setting::LaunchBox => {}
+            Setting::RommSync => self.sync_romm(cx),
+            Setting::RommSaves => {
+                self.config.romm_saves = !self.config.romm_saves;
+                self.message = self.config.save().err().unwrap_or_default();
+            }
             Setting::UnhideGames => {
                 for options in self.game_options.values_mut() {
                     options.hidden = false;
@@ -1696,9 +1724,9 @@ impl Hub {
                 self.rescan(cx);
             }
             Setting::CoreList => {
-                self.settings_cat = 1;
+                self.settings_cat = 2;
                 self.settings_scroll.scroll_to_item(0);
-                if let Some(j) = settings_items().iter().position(|&s| setting_place(s).0 == 1) {
+                if let Some(j) = settings_items().iter().position(|&s| setting_place(s).0 == 2) {
                     self.focus = Focus::Settings(j);
                 }
             }
@@ -1916,31 +1944,47 @@ impl Hub {
         self.config.cores_dir = read(&self.cores_dir).into();
         self.config.steamgriddb_key = read(&self.steamgriddb_key);
         self.config.thegamesdb_key = read(&self.thegamesdb_key);
-        self.config.romm_url = read(&self.romm_url);
-        self.config.romm_token = read(&self.romm_token);
         // A new key may find art that was missing before.
         cx.background_executor().spawn(async { emu::forget_art_misses() }).detach();
         self.message = match self.config.save() {
             Ok(()) => "Settings saved.".into(),
             Err(error) => error,
         };
+        self.rescan(cx);
+    }
+
+    /// RomM page: saves the address and token, then fetches the server's game list (and BIOS).
+    fn sync_romm(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.config.romm_url = self.romm_url.read(cx).value().trim().to_owned();
+        self.config.romm_token = self.romm_token.read(cx).value().trim().to_owned();
+        if let Err(error) = self.config.save() {
+            self.message = error;
+            return;
+        }
         if self.config.romm_url.is_empty() {
+            self.message = "RomM address removed.".into();
             self.rescan(cx);
             return;
         }
-        // Saving also refreshes the RomM game list.
+        self.busy = true;
+        self.message = "Connecting to RomM…".into();
         let config = self.config.clone();
         cx.spawn(async move |this, cx| {
             let result = cx.background_executor().spawn(async move { romm::sync(&config) }).await;
             let _ = this.update(cx, |view, cx| {
+                view.busy = false;
                 view.message = match result {
-                    Ok(n) => format!("RomM: {n} games on the server."),
+                    Ok(n) => format!("RomM connected: {n} games on the server."),
                     Err(error) => error,
                 };
                 view.rescan(cx);
             });
         })
         .detach();
+        cx.notify();
     }
 
     /// Downloads a RomM game into the roms folder, showing progress in the status line; playing it again launches it.
@@ -2305,16 +2349,18 @@ impl Hub {
 
     /// The Settings popup: categories on the left, the chosen category's card on the right.
     fn settings_popup(&self, cx: &mut Context<Self>) -> Div {
-        let paths = card()
+        let advanced = card()
             .child(setting_row("ROMs folder", "One subfolder per system, EmuDeck style (roms/snes, roms/gba…).").child(div().w(px(360.)).child(Input::new(&self.roms_dir))))
             .child(setting_row("RetroArch command", "Program and arguments, separated by spaces.").child(div().w(px(360.)).child(Input::new(&self.retroarch_cmd))))
             .child(setting_row("Cores folder", "Where RetroArch keeps its cores.").child(div().w(px(360.)).child(Input::new(&self.cores_dir))))
+            .child(setting_row("Save changes", "These need a keyboard.").child(
+                Button::new("save").primary().label("Save").on_click(cx.listener(|view, _, _, cx| view.save_settings(cx))),
+            ));
+        let art_keys = card()
             .child(setting_row("SteamGridDB API key", "Optional. Fills in covers libretro doesn't have. steamgriddb.com → Preferences → API.").child(div().w(px(360.)).child(Input::new(&self.steamgriddb_key).mask_toggle())))
             .child(setting_row("TheGamesDB API key", "Optional. Box art, backgrounds and logos for retro games. Request one on forums.thegamesdb.net.").child(div().w(px(360.)).child(Input::new(&self.thegamesdb_key).mask_toggle())))
-            .child(setting_row("RomM server", "Optional. Address of your RomM, e.g. https://romm.example.com. Its games show in the library; playing one downloads it.").child(div().w(px(360.)).child(Input::new(&self.romm_url))))
-            .child(setting_row("RomM API token", "RomM → Settings → API Tokens. Saving fetches the game list.").child(div().w(px(360.)).child(Input::new(&self.romm_token).mask_toggle())))
             .child(setting_row("Save changes", "").child(
-                Button::new("save").primary().label("Save").on_click(cx.listener(|view, _, _, cx| view.save_settings(cx))),
+                Button::new("save-keys").primary().label("Save").on_click(cx.listener(|view, _, _, cx| view.save_settings(cx))),
             ));
 
         let folders_exist = self.config.roms_dir.is_dir();
@@ -2331,7 +2377,7 @@ impl Hub {
                 (!files.is_empty()).then(|| format!("{} ({})", s.name, files.join(", ")))
             })
             .collect();
-        let setup = card()
+        let folders = card()
             .child(
                 setting_row(
                     "Emulation folder",
@@ -2351,6 +2397,36 @@ impl Hub {
                     cx,
                 )),
             )
+            .child(
+                setting_row(
+                    "PC game folders",
+                    &format!(
+                        "Programs and shortcuts, or one subfolder per game. Always scans {}{}",
+                        self.config.roms_dir.join(emu::PC).display(),
+                        self.config.pc_folders.iter().map(|f| format!(", {}", f.display())).collect::<String>(),
+                    ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(self.setting_button(Setting::AddPcFolder, Button::new("add-pc-folder").label("Add folder…"), cx))
+                        .child(self.setting_button(Setting::ClearPcFolders, Button::new("clear-pc-folders").label("Clear").disabled(self.config.pc_folders.is_empty()), cx)),
+                ),
+            );
+
+        let games = card()
+            .child(
+                setting_row("Steam games", "Installed Steam games in PC Games. They start through Steam.")
+                    .child(self.setting_button(Setting::SteamGames, Button::new("steam-games").label(if self.config.hide_steam { "Off" } else { "On" }).selected(!self.config.hide_steam), cx)),
+            )
+            .child({
+                let hidden = self.game_options.values().filter(|o| o.hidden).count();
+                setting_row("Hidden games", &format!("{hidden} hidden from their game pages."))
+                    .child(self.setting_button(Setting::UnhideGames, Button::new("unhide-games").label("Unhide all").disabled(hidden == 0), cx))
+            });
+
+        let retroarch_card = card()
             .child(
                 if let Some(warning) = &retroarch_warning {
                     setting_row("RetroArch", warning)
@@ -2392,33 +2468,9 @@ impl Hub {
                 } else {
                     format!("Missing in {}: {}", emu::emulation_folder(&self.config).join("bios").display(), missing_bios.join("; "))
                 },
-            ))
-            .child(
-                setting_row("Steam games", "Installed Steam games in PC Games. They start through Steam.")
-                    .child(self.setting_button(Setting::SteamGames, Button::new("steam-games").label(if self.config.hide_steam { "Off" } else { "On" }).selected(!self.config.hide_steam), cx)),
-            )
-            .child(
-                setting_row(
-                    "PC game folders",
-                    &format!(
-                        "Programs and shortcuts, or one subfolder per game. Always scans {}{}",
-                        self.config.roms_dir.join(emu::PC).display(),
-                        self.config.pc_folders.iter().map(|f| format!(", {}", f.display())).collect::<String>(),
-                    ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(self.setting_button(Setting::AddPcFolder, Button::new("add-pc-folder").label("Add folder…"), cx))
-                        .child(self.setting_button(Setting::ClearPcFolders, Button::new("clear-pc-folders").label("Clear").disabled(self.config.pc_folders.is_empty()), cx)),
-                ),
-            )
-            .child({
-                let hidden = self.game_options.values().filter(|o| o.hidden).count();
-                setting_row("Hidden games", &format!("{hidden} hidden from their game pages."))
-                    .child(self.setting_button(Setting::UnhideGames, Button::new("unhide-games").label("Unhide all").disabled(hidden == 0), cx))
-            })
+            ));
+
+        let art_db = card()
             .child({
                 let updated = emu::launchbox_updated();
                 let note = match updated {
@@ -2475,7 +2527,7 @@ impl Hub {
             );
         }
 
-        let mut palettes = div().flex().flex_wrap().justify_end().gap_2();
+        let mut palettes = div().flex().flex_wrap().gap_2();
         for (i, (name, surface, _)) in PALETTES.into_iter().enumerate() {
             palettes = palettes.child(self.setting_button(
                 Setting::Palette(i),
@@ -2499,11 +2551,32 @@ impl Hub {
                 cx,
             ));
         }
-        let looks = card()
-            .child(setting_row("Theme", "Preset colors for the whole window.").child(palettes))
+        let looks_theme = card().child(setting_row("Theme", "Preset colors for the whole window.")).child(div().px_5().pb_4().child(palettes));
+        let looks_more = card()
             .child(setting_row("Background", "Behind the game in view: plain, its cover's color, or its faded cover.").child(backdrops))
-            .child(setting_row("Cover corners", "Rounded or square game covers.").child(corners))
-            .child(setting_row(
+            .child(setting_row("Cover corners", "Rounded or square game covers.").child(corners));
+
+        let romm_status = match (self.config.romm_url.is_empty(), self.remote.len()) {
+            (true, _) => "Not connected.".to_owned(),
+            (false, 0) => "No games listed yet. Press Connect.".to_owned(),
+            (false, n) => format!("{n} games from the server in your library."),
+        };
+        let romm_server = card()
+            .child(setting_row("Server", "Address of your RomM, e.g. https://romm.example.com.").child(div().w(px(360.)).child(Input::new(&self.romm_url))))
+            .child(setting_row("API token", "RomM → Settings → API Tokens. Needs access to games, saves and firmware.").child(div().w(px(360.)).child(Input::new(&self.romm_token).mask_toggle())))
+            .child(setting_row("Connect", &romm_status).child(self.setting_button(
+                Setting::RommSync,
+                Button::new("romm-sync").primary().label(if self.config.romm_url.is_empty() { "Save" } else { "Connect and sync" }).disabled(self.busy),
+                cx,
+            )));
+        let romm_sync = card().child(setting_row("Sync saves", "Newest RetroArch save wins on launch and when a game closes. The replaced save is kept as .bak.").child(self.setting_button(
+            Setting::RommSaves,
+            Button::new("romm-saves").label(if self.config.romm_saves { "On" } else { "Off" }).selected(self.config.romm_saves),
+            cx,
+        )));
+
+        let update_card = card().child(
+            setting_row(
                 &format!("EmuHub {}", env!("CARGO_PKG_VERSION")),
                 &match &self.update {
                     Some(release) => format!("Version {} is available.", release.version),
@@ -2514,20 +2587,29 @@ impl Hub {
                 Setting::Update,
                 Button::new("update").label(if self.update.is_some() { "Update" } else { "Releases" }).selected(self.update.is_some()),
                 cx,
-            )));
-
+            )),
+        );
         let body = match self.settings_cat {
-            0 => setup,
-            1 => cores,
-            2 => emulators,
-            3 => looks,
-            _ => paths,
+            0 => sections().child(section("Folders", folders)).child(section("Games", games)),
+            1 => sections().child(section("Setup", retroarch_card)),
+            2 => cores,
+            3 => emulators,
+            4 => sections().child(section("Art sources", art_db)).child(section("API keys", art_keys)),
+            5 => sections().child(section("Server", romm_server)).child(section("Sync", romm_sync)),
+            6 => sections().child(section("Theme", looks_theme)).child(section("Covers and background", looks_more)),
+            7 => sections().child(section("Paths", advanced)),
+            _ => sections().child(section("Updates", update_card)),
         };
         let mut categories = div().w(px(200.)).flex_none().p_3().flex().flex_col().gap_1().border_r_1().border_color(rgba(0xffffff14));
         categories = categories.child(div().px_3().pt_2().pb_3().text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).child("Settings"));
-        for (c, name) in SETTING_CATEGORIES.into_iter().enumerate() {
+        for (c, (name, glyph)) in SETTING_CATEGORIES.into_iter().enumerate() {
+            if CATEGORY_BREAKS.contains(&c) {
+                categories = categories.child(div().h(px(1.)).mx_2().my_2().flex_none().bg(rgba(0xffffff14)));
+            }
+            let selected = self.settings_cat == c;
             categories = categories.child(
-                self.ring(self.nav_row(("settings-cat", c), self.settings_cat == c), self.focus == Focus::SettingsCat(c))
+                self.ring(self.nav_row(("settings-cat", c), selected), self.focus == Focus::SettingsCat(c))
+                    .child(icon(glyph, 17., rgb(if selected { 0xf5f3ee } else { MUTED })))
                     .child(name)
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.settings_cat = c;
@@ -2548,7 +2630,7 @@ impl Hub {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).child(SETTING_CATEGORIES[self.settings_cat]))
+                    .child(div().text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).child(SETTING_CATEGORIES[self.settings_cat].0))
                     .child(Button::new("settings-close").label("Close").on_click(cx.listener(|view, _, _, cx| {
                         view.close_settings();
                         cx.notify();

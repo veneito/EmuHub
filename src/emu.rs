@@ -110,6 +110,13 @@ pub struct Config {
     pub romm_url: String,
     #[serde(default)]
     pub romm_token: String,
+    /// Sync RetroArch saves with RomM (on unless turned off).
+    #[serde(default = "yes")]
+    pub romm_saves: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Clone)]
@@ -166,7 +173,7 @@ fn default_config(home: &Path) -> Config {
     let steamgriddb_key = String::new();
     if cfg!(target_os = "windows") {
         let ra = PathBuf::from(r"C:\RetroArch-Win64");
-        Config { roms_dir, retroarch_cmd: vec![ra.join("retroarch.exe").display().to_string()], cores_dir: ra.join("cores"), steamgriddb_key, thegamesdb_key: String::new(), emulators: Default::default(), skipped_update: None, hide_steam: false, pc_folders: Vec::new(), romm_url: String::new(), romm_token: String::new() }
+        Config { roms_dir, retroarch_cmd: vec![ra.join("retroarch.exe").display().to_string()], cores_dir: ra.join("cores"), steamgriddb_key, thegamesdb_key: String::new(), emulators: Default::default(), skipped_update: None, hide_steam: false, pc_folders: Vec::new(), romm_url: String::new(), romm_token: String::new(), romm_saves: true }
     } else if cfg!(target_os = "macos") {
         Config {
             roms_dir,
@@ -180,6 +187,7 @@ fn default_config(home: &Path) -> Config {
             pc_folders: Vec::new(),
             romm_url: String::new(),
             romm_token: String::new(),
+            romm_saves: true,
         }
     } else {
         // SteamOS/EmuDeck installs RetroArch as a Flatpak.
@@ -195,6 +203,7 @@ fn default_config(home: &Path) -> Config {
             pc_folders: Vec::new(),
             romm_url: String::new(),
             romm_token: String::new(),
+            romm_saves: true,
         }
     }
 }

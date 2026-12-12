@@ -182,10 +182,87 @@ fn find_save(cfg: &Config, game: &Game) -> Option<(PathBuf, String)> {
     found.into_iter().filter(|(p, _)| p.is_file()).max_by_key(|(p, _)| std::fs::metadata(p).and_then(|m| m.modified()).ok())
 }
 
-/// Backs the game's RetroArch save up to RomM. Call after the game closed; does nothing without a save.
+/// Seconds since 1970 for an ISO-8601 time like "2026-12-12T17:38:16.3+00:00" (read as UTC; the server sends UTC).
+fn epoch(iso: &str) -> Option<u64> {
+    let n = |r: std::ops::Range<usize>| iso.get(r)?.parse::<i64>().ok();
+    let (y, m, d, h, mi, s) = (n(0..4)?, n(5..7)?, n(8..10)?, n(11..13)?, n(14..16)?, n(17..19)?);
+    // Days from civil date (Howard Hinnant's algorithm).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+    u64::try_from(days * 86400 + h * 3600 + mi * 60 + s).ok()
+}
+
+fn mtime(path: &Path) -> u64 {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())
+}
+
+/// A save as RomM lists it.
+#[derive(Deserialize)]
+struct Save {
+    id: u32,
+    file_name: String,
+    #[serde(default)]
+    emulator: Option<String>,
+    updated_at: String,
+}
+
+/// The server's newest RetroArch save (.srm) for the game, with its time.
+fn newest_remote(cfg: &Config, remote: &Remote) -> Result<Option<(Save, u64)>, String> {
+    let saves: Vec<Save> = request(cfg, &format!("/api/saves?rom_id={}", remote.id)).call().map_err(|e| e.to_string())?.into_json().map_err(|e| e.to_string())?;
+    Ok(saves.into_iter().filter(|s| s.file_name.to_lowercase().ends_with(".srm")).filter_map(|s| Some((epoch(&s.updated_at)?, s))).max_by_key(|(t, _)| *t).map(|(t, s)| (s, t)))
+}
+
+/// An upload lands seconds after the game closed, so times this close mean "the same save".
+const SAME_SAVE_SECS: u64 = 120;
+
+/// Before launch: if RomM's save is newer than this PC's (or this PC has none), it replaces the local one,
+/// which is first kept as `<save>.bak`. Returns whether a save was fetched.
+// shortcut: compares times, not contents, so two PCs with clocks minutes apart can pick the wrong one; the .bak keeps the loser.
+pub fn pull_save(cfg: &Config, remote: &Remote, game: &Game) -> Result<bool, String> {
+    if !cfg.romm_saves {
+        return Ok(false);
+    }
+    let local = find_save(cfg, game);
+    let Some((save, remote_time)) = newest_remote(cfg, remote)? else { return Ok(false) };
+    if local.as_ref().is_some_and(|(p, _)| mtime(p) + SAME_SAVE_SECS >= remote_time) {
+        return Ok(false);
+    }
+    let stem = game.path.file_stem().ok_or("No file name")?.to_string_lossy().into_owned();
+    let dest = match local {
+        Some((path, _)) => path,
+        None => {
+            let core = save.emulator.clone().unwrap_or_default();
+            // The core folder came from an upload; only a plain name is trusted as a folder.
+            if !(core.is_empty() || safe_name(&core)) {
+                return Ok(false);
+            }
+            let Some(dir) = emu::retroarch_save_dirs(cfg).into_iter().next() else { return Ok(false) };
+            dir.join(core).join(format!("{stem}.srm"))
+        }
+    };
+    let mut bytes = Vec::new();
+    request(cfg, &format!("/api/saves/{}/content", save.id)).call().map_err(|e| e.to_string())?.into_reader().read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    if dest.is_file() {
+        std::fs::copy(&dest, dest.with_extension("srm.bak")).map_err(|e| e.to_string())?;
+    }
+    emu::write_atomic(&dest, &bytes)?;
+    // Same time as the server's, so the next launch sees the two as one save.
+    if let Ok(file) = std::fs::File::options().write(true).open(&dest) {
+        let _ = file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(remote_time));
+    }
+    Ok(true)
+}
+
+/// After the game closed: uploads this PC's save unless RomM already has a newer one.
 // shortcut: states and non-RetroArch emulators' saves aren't synced; add /api/states when wanted.
-pub fn upload_save(cfg: &Config, remote: &Remote, game: &Game) -> Result<(), String> {
-    let Some((path, core)) = find_save(cfg, game) else { return Ok(()) };
+pub fn push_save(cfg: &Config, remote: &Remote, game: &Game) -> Result<(), String> {
+    let Some((path, core)) = find_save(cfg, game).filter(|_| cfg.romm_saves) else { return Ok(()) };
+    if newest_remote(cfg, remote)?.is_some_and(|(_, t)| t > mtime(&path) + SAME_SAVE_SECS) {
+        return Ok(());
+    }
     let data = std::fs::read(&path).map_err(|e| e.to_string())?;
     let boundary = "----emuhub7d3f1c";
     let name = path.file_name().unwrap().to_string_lossy();
@@ -205,36 +282,15 @@ pub fn upload_save(cfg: &Config, remote: &Remote, game: &Game) -> Result<(), Str
         })
 }
 
-/// Before launch: if this PC has no save for the game but RomM does, puts RomM's newest where RetroArch reads it.
-/// Never replaces a local save.
-pub fn restore_save(cfg: &Config, remote: &Remote, game: &Game) -> Result<bool, String> {
-    #[derive(Deserialize)]
-    struct Save {
-        id: u32,
-        #[serde(default)]
-        emulator: Option<String>,
-        updated_at: String,
-    }
-    if find_save(cfg, game).is_some() {
-        return Ok(false);
-    }
-    let mut saves: Vec<Save> = request(cfg, &format!("/api/saves?rom_id={}", remote.id)).call().map_err(|e| e.to_string())?.into_json().map_err(|e| e.to_string())?;
-    saves.sort_by(|a, b| a.updated_at.cmp(&b.updated_at));
-    let Some(save) = saves.pop() else { return Ok(false) };
-    let (Some(dir), Some(stem)) = (emu::retroarch_save_dirs(cfg).into_iter().next(), game.path.file_stem()) else { return Ok(false) };
-    // The core folder came from this app's own upload; it's a plain name or the file isn't ours.
-    let core = save.emulator.unwrap_or_default();
-    if !(core.is_empty() || safe_name(&core)) {
-        return Ok(false);
-    }
-    let mut bytes = Vec::new();
-    request(cfg, &format!("/api/saves/{}/content", save.id)).call().map_err(|e| e.to_string())?.into_reader().read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-    emu::write_atomic(&dir.join(core).join(format!("{}.srm", stem.to_string_lossy())), &bytes)?;
-    Ok(true)
-}
-
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn epochs() {
+        assert_eq!(super::epoch("1970-01-02T00:00:10"), Some(86410));
+        assert_eq!(super::epoch("2026-12-12T17:38:16.318082+00:00"), Some(1797097096));
+        assert_eq!(super::epoch("junk"), None);
+    }
+
     #[test]
     fn safe_names() {
         assert!(super::safe_name("Sonic.md"));
