@@ -38,7 +38,9 @@ struct Rom {
 
 /// Fails fast when the server is away; a read only times out after 15 s of silence, so big downloads are fine.
 fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new().timeout_connect(std::time::Duration::from_secs(5)).timeout_read(std::time::Duration::from_secs(15)).build()
+    // One agent so connections are reused; a fresh TLS handshake per cover made 10,000 covers crawl.
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    AGENT.get_or_init(|| ureq::AgentBuilder::new().timeout_connect(std::time::Duration::from_secs(5)).timeout_read(std::time::Duration::from_secs(15)).max_idle_connections_per_host(32).build()).clone()
 }
 
 fn request(cfg: &Config, path: &str) -> ureq::Request {

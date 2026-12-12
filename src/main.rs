@@ -725,8 +725,8 @@ impl Hub {
         let tgdb = self.config.thegamesdb_key.clone();
         let (config, remote) = (self.config.clone(), self.remote.clone());
         cx.spawn(async move |this, cx| {
-            // 8 downloads at a time, redrawing once per batch.
-            for batch in missing.chunks(8) {
+            // 24 downloads at a time, redrawing once per batch.
+            for batch in missing.chunks(24) {
                 let tasks: Vec<_> = batch
                     .iter()
                     .cloned()

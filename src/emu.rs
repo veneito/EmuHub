@@ -1014,7 +1014,9 @@ fn buildbot_platform() -> &'static str {
 }
 
 pub(crate) fn download(url: &str, auth: Option<&str>) -> Result<Vec<u8>, String> {
-    let mut req = ureq::get(url);
+    // One shared agent keeps connections open between covers, saving a TLS handshake each.
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    let mut req = AGENT.get_or_init(ureq::Agent::new).get(url);
     if let Some(auth) = auth {
         req = req.set("Authorization", auth);
     }
