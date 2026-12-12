@@ -105,6 +105,11 @@ pub struct Config {
     /// More folders to scan for PC games, besides roms/pc.
     #[serde(default)]
     pub pc_folders: Vec<PathBuf>,
+    /// RomM server address and API token (Settings); empty means no server.
+    #[serde(default)]
+    pub romm_url: String,
+    #[serde(default)]
+    pub romm_token: String,
 }
 
 #[derive(Clone)]
@@ -161,7 +166,7 @@ fn default_config(home: &Path) -> Config {
     let steamgriddb_key = String::new();
     if cfg!(target_os = "windows") {
         let ra = PathBuf::from(r"C:\RetroArch-Win64");
-        Config { roms_dir, retroarch_cmd: vec![ra.join("retroarch.exe").display().to_string()], cores_dir: ra.join("cores"), steamgriddb_key, thegamesdb_key: String::new(), emulators: Default::default(), skipped_update: None, hide_steam: false, pc_folders: Vec::new() }
+        Config { roms_dir, retroarch_cmd: vec![ra.join("retroarch.exe").display().to_string()], cores_dir: ra.join("cores"), steamgriddb_key, thegamesdb_key: String::new(), emulators: Default::default(), skipped_update: None, hide_steam: false, pc_folders: Vec::new(), romm_url: String::new(), romm_token: String::new() }
     } else if cfg!(target_os = "macos") {
         Config {
             roms_dir,
@@ -173,6 +178,8 @@ fn default_config(home: &Path) -> Config {
             skipped_update: None,
             hide_steam: false,
             pc_folders: Vec::new(),
+            romm_url: String::new(),
+            romm_token: String::new(),
         }
     } else {
         // SteamOS/EmuDeck installs RetroArch as a Flatpak.
@@ -186,6 +193,8 @@ fn default_config(home: &Path) -> Config {
             skipped_update: None,
             hide_steam: false,
             pc_folders: Vec::new(),
+            romm_url: String::new(),
+            romm_token: String::new(),
         }
     }
 }
@@ -396,6 +405,10 @@ impl Running {
         }
     }
 
+    pub fn game(&self) -> Option<&Path> {
+        self.game.as_deref()
+    }
+
     /// Adds this session to the game's play time. Call once, after the emulator closed.
     pub fn record_playtime(&self) {
         if let Some(game) = &self.game {
@@ -470,7 +483,7 @@ pub fn launch(cfg: &Config, game: &Game) -> Result<Running, String> {
 /// Folders RetroArch may keep saves in: EmuDeck's (retroarch_overrides points there when it exists),
 /// then RetroArch's default next to its config.
 // shortcut: a savefile_directory changed in RetroArch's own settings isn't read; parse retroarch.cfg if people hit that.
-fn retroarch_save_dirs(cfg: &Config) -> Vec<PathBuf> {
+pub(crate) fn retroarch_save_dirs(cfg: &Config) -> Vec<PathBuf> {
     let mut dirs = vec![emulation_dir(cfg).join("saves/retroarch/saves")];
     if let Some(exe) = cfg.retroarch_cmd.first().map(Path::new).filter(|p| p.is_absolute()) {
         dirs.extend(exe.parent().map(|d| d.join("saves")));
@@ -811,7 +824,7 @@ pub fn emulator(id: &str) -> Option<&'static Emulator> {
 }
 
 /// The folder holding roms/, bios/, tools/ (EmuDeck's "Emulation" folder).
-fn emulation_dir(cfg: &Config) -> PathBuf {
+pub(crate) fn emulation_dir(cfg: &Config) -> PathBuf {
     cfg.roms_dir.parent().map(Path::to_path_buf).unwrap_or_default()
 }
 
@@ -1467,7 +1480,7 @@ fn thumb_name(name: &str) -> String {
     name.chars().map(|c| if "&*/:`<>?\\|\"".contains(c) { '_' } else { c }).collect()
 }
 
-fn url_encode(s: &str) -> String {
+pub(crate) fn url_encode(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
@@ -1501,7 +1514,7 @@ fn cover_dir(game: &Game) -> PathBuf {
 }
 
 /// The automatically downloaded cover.
-fn default_cover(game: &Game) -> PathBuf {
+pub(crate) fn default_cover(game: &Game) -> PathBuf {
     cover_dir(game).join(format!("{}.png", thumb_name(&game.name)))
 }
 
@@ -1723,7 +1736,7 @@ fn off_shape(w: u32, h: u32) -> bool {
 /// The image center-cropped to 2:3 and scaled down to COVER_WIDTH as PNG, or the original bytes if it
 /// already fits or is not an image. Cropped here because GPUI rounds an image's corners on its fitted
 /// size, so art that overflows its box would show square corners.
-fn shrink_cover(bytes: &[u8]) -> Vec<u8> {
+pub(crate) fn shrink_cover(bytes: &[u8]) -> Vec<u8> {
     let Ok(mut img) = image::load_from_memory(bytes) else { return bytes.to_vec() };
     let (w, h) = (img.width(), img.height());
     if w <= COVER_WIDTH && !off_shape(w, h) {

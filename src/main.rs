@@ -3,6 +3,7 @@ mod appearance;
 mod assets;
 mod emu;
 mod gamepad;
+mod romm;
 mod update;
 
 use emu::{Config, Game, System};
@@ -202,6 +203,10 @@ struct Hub {
     cores_dir: Entity<InputState>,
     steamgriddb_key: Entity<InputState>,
     thegamesdb_key: Entity<InputState>,
+    romm_url: Entity<InputState>,
+    romm_token: Entity<InputState>,
+    /// Every RomM game, by its path in the roms folder (not on disk yet, or already there).
+    remote: std::collections::HashMap<std::path::PathBuf, romm::Remote>,
     config: Config,
     systems: Vec<System>,
     games: Vec<Game>,
@@ -421,6 +426,8 @@ impl Hub {
             }
         })
         .detach();
+        let romm_url = cx.new(|cx| InputState::new(window, cx).default_value(config.romm_url.clone()));
+        let romm_token = cx.new(|cx| InputState::new(window, cx).masked(true).default_value(config.romm_token.clone()));
         let thegamesdb_key = cx.new(|cx| InputState::new(window, cx).masked(true).default_value(config.thegamesdb_key.clone()));
         // Saved as it's typed, like the SteamGridDB key.
         cx.subscribe_in(&thegamesdb_key, window, |view, input, event, _, cx| {
@@ -508,6 +515,9 @@ impl Hub {
             cores_dir,
             steamgriddb_key,
             thegamesdb_key,
+            romm_url,
+            romm_token,
+            remote: Default::default(),
             systems: emu::systems(),
             games: vec![],
             config,
@@ -636,11 +646,13 @@ impl Hub {
         let pass = self.scan_pass;
         let (config, systems) = (self.config.clone(), self.systems.clone());
         cx.spawn(async move |this, cx| {
-            let (games, covers, icons, steam) = cx
+            let (games, covers, icons, steam, remote) = cx
                 .background_executor()
                 .spawn(async move {
                     let mut games = emu::scan(&config.roms_dir, &systems);
                     games.extend(emu::pc_games(&config));
+                    let remote = romm::cached(&config);
+                    games.extend(remote.iter().filter(|(g, _)| !g.path.exists()).map(|(g, _)| g.clone()));
                     emu::apply_game_options(&mut games, &emu::load_game_options());
                     games.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
                     let covers = games.iter().map(|g| Some(emu::cover_path(g)).filter(|p| p.exists())).collect();
@@ -650,12 +662,13 @@ impl Hub {
                         .iter()
                         .filter_map(|g| Some((g.path.clone(), *stats.get(&emu::steam_appid(g)?)?)))
                         .collect();
-                    (games, covers, icons, steam)
+                    (games, covers, icons, steam, remote.into_iter().map(|(g, r)| (g.path, r)).collect())
                 })
                 .await;
             let _ = this.update(cx, |view, cx| {
                 if view.scan_pass == pass {
                     view.steam_stats = steam;
+                    view.remote = remote;
                     view.merge_steam_stats();
                     view.icons = icons;
                     view.set_games(games, covers, cx);
@@ -710,6 +723,7 @@ impl Hub {
         let cached: Vec<std::path::PathBuf> = self.covers.iter().flatten().cloned().collect();
         let key = self.config.steamgriddb_key.clone();
         let tgdb = self.config.thegamesdb_key.clone();
+        let (config, remote) = (self.config.clone(), self.remote.clone());
         cx.spawn(async move |this, cx| {
             // 8 downloads at a time, redrawing once per batch.
             for batch in missing.chunks(8) {
@@ -717,8 +731,8 @@ impl Hub {
                     .iter()
                     .cloned()
                     .map(|(index, game)| {
-                        let (key, tgdb) = (key.clone(), tgdb.clone());
-                        cx.background_executor().spawn(async move { (index, game.path.clone(), emu::fetch_cover(&game, &key, &tgdb).then(|| emu::cover_path(&game))) })
+                        let (key, tgdb, config, remote) = (key.clone(), tgdb.clone(), config.clone(), remote.get(&game.path).cloned());
+                        cx.background_executor().spawn(async move { (index, game.path.clone(), (remote.is_some_and(|r| romm::fetch_cover(&config, &r, &game)) || emu::fetch_cover(&game, &key, &tgdb)).then(|| emu::cover_path(&game))) })
                     })
                     .collect();
                 let mut got = vec![];
@@ -767,6 +781,13 @@ impl Hub {
         let open = self.running.as_mut().is_some_and(|r| r.is_open());
         if let Some(running) = self.running.take_if(|_| !open) {
             running.record_playtime();
+            if let Some((game, remote)) = running.game().and_then(|p| Some((self.games.iter().find(|g| g.path == p)?.clone(), self.remote.get(p)?.clone()))) {
+                let config = self.config.clone();
+                // Best effort: a failed upload just waits for the next session.
+                std::thread::spawn(move || {
+                    let _ = romm::upload_save(&config, &remote, &game);
+                });
+            }
             self.playtime = emu::load_playtime();
             self.merge_steam_stats();
         }
@@ -802,6 +823,14 @@ impl Hub {
             return;
         }
         let game = &self.games[index];
+        if let Some(remote) = self.remote.get(&game.path).filter(|_| !game.path.exists()) {
+            self.download_remote(remote.clone(), game.path.clone(), cx);
+            return;
+        }
+        if let Some(remote) = self.remote.get(&game.path) {
+            // Brief and best effort: the call times out quickly when the server is unreachable.
+            let _ = romm::restore_save(&self.config, remote, game);
+        }
         self.message = match emu::launch(&self.config, game) {
             Ok(running) => {
                 self.running = Some(running);
@@ -1887,13 +1916,69 @@ impl Hub {
         self.config.cores_dir = read(&self.cores_dir).into();
         self.config.steamgriddb_key = read(&self.steamgriddb_key);
         self.config.thegamesdb_key = read(&self.thegamesdb_key);
+        self.config.romm_url = read(&self.romm_url);
+        self.config.romm_token = read(&self.romm_token);
         // A new key may find art that was missing before.
         cx.background_executor().spawn(async { emu::forget_art_misses() }).detach();
         self.message = match self.config.save() {
             Ok(()) => "Settings saved.".into(),
             Err(error) => error,
         };
-        self.rescan(cx);
+        if self.config.romm_url.is_empty() {
+            self.rescan(cx);
+            return;
+        }
+        // Saving also refreshes the RomM game list.
+        let config = self.config.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { romm::sync(&config) }).await;
+            let _ = this.update(cx, |view, cx| {
+                view.message = match result {
+                    Ok(n) => format!("RomM: {n} games on the server."),
+                    Err(error) => error,
+                };
+                view.rescan(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Downloads a RomM game into the roms folder, showing progress in the status line; playing it again launches it.
+    fn download_remote(&mut self, remote: romm::Remote, dest: std::path::PathBuf, cx: &mut Context<Self>) {
+        use std::sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering::Relaxed}};
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        let (config, name, size) = (self.config.clone(), remote.name.clone(), remote.size.max(1));
+        let (done, finished) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
+        let (job_done, job_finished) = (done.clone(), finished.clone());
+        let job = cx.background_executor().spawn(async move {
+            let result = romm::download(&config, &remote, &dest, &job_done);
+            job_finished.store(true, Relaxed);
+            result
+        });
+        cx.spawn(async move |this, cx| {
+            while !finished.load(Relaxed) {
+                let pct = done.load(Relaxed) * 100 / size;
+                let _ = this.update(cx, |view, cx| {
+                    view.message = format!("Downloading {name}… {pct}%");
+                    cx.notify();
+                });
+                cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+            }
+            let result = job.await;
+            let _ = this.update(cx, |view, cx| {
+                view.busy = false;
+                view.message = match result {
+                    Ok(()) => format!("Downloaded {name}. Play it again to start."),
+                    Err(error) => error,
+                };
+                view.rescan(cx);
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     // ---- navigation -------------------------------------------------------
@@ -2226,6 +2311,8 @@ impl Hub {
             .child(setting_row("Cores folder", "Where RetroArch keeps its cores.").child(div().w(px(360.)).child(Input::new(&self.cores_dir))))
             .child(setting_row("SteamGridDB API key", "Optional. Fills in covers libretro doesn't have. steamgriddb.com → Preferences → API.").child(div().w(px(360.)).child(Input::new(&self.steamgriddb_key).mask_toggle())))
             .child(setting_row("TheGamesDB API key", "Optional. Box art, backgrounds and logos for retro games. Request one on forums.thegamesdb.net.").child(div().w(px(360.)).child(Input::new(&self.thegamesdb_key).mask_toggle())))
+            .child(setting_row("RomM server", "Optional. Address of your RomM, e.g. https://romm.example.com. Its games show in the library; playing one downloads it.").child(div().w(px(360.)).child(Input::new(&self.romm_url))))
+            .child(setting_row("RomM API token", "RomM → Settings → API Tokens. Saving fetches the game list.").child(div().w(px(360.)).child(Input::new(&self.romm_token).mask_toggle())))
             .child(setting_row("Save changes", "").child(
                 Button::new("save").primary().label("Save").on_click(cx.listener(|view, _, _, cx| view.save_settings(cx))),
             ));
