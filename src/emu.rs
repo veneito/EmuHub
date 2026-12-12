@@ -113,6 +113,9 @@ pub struct Config {
     /// Sync RetroArch saves with RomM (on unless turned off).
     #[serde(default = "yes")]
     pub romm_saves: bool,
+    /// Show the running game as Discord Rich Presence (off unless turned on).
+    #[serde(default)]
+    pub discord: bool,
 }
 
 fn yes() -> bool {
@@ -238,7 +241,7 @@ fn default_config(home: &Path) -> Config {
     let steamgriddb_key = String::new();
     if cfg!(target_os = "windows") {
         let ra = PathBuf::from(r"C:\RetroArch-Win64");
-        Config { roms_dir, retroarch_cmd: vec![ra.join("retroarch.exe").display().to_string()], cores_dir: ra.join("cores"), steamgriddb_key, thegamesdb_key: String::new(), emulators: Default::default(), skipped_update: None, hide_steam: false, pc_folders: Vec::new(), romm_url: String::new(), romm_token: String::new(), romm_saves: true }
+        Config { roms_dir, retroarch_cmd: vec![ra.join("retroarch.exe").display().to_string()], cores_dir: ra.join("cores"), steamgriddb_key, thegamesdb_key: String::new(), emulators: Default::default(), skipped_update: None, hide_steam: false, pc_folders: Vec::new(), romm_url: String::new(), romm_token: String::new(), romm_saves: true, discord: false }
     } else if cfg!(target_os = "macos") {
         Config {
             roms_dir,
@@ -253,6 +256,7 @@ fn default_config(home: &Path) -> Config {
             romm_url: String::new(),
             romm_token: String::new(),
             romm_saves: true,
+            discord: false,
         }
     } else {
         // SteamOS/EmuDeck installs RetroArch as a Flatpak.
@@ -269,6 +273,7 @@ fn default_config(home: &Path) -> Config {
             romm_url: String::new(),
             romm_token: String::new(),
             romm_saves: true,
+            discord: false,
         }
     }
 }

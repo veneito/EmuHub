@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod appearance;
 mod assets;
+mod discord;
 mod emu;
 mod gamepad;
 mod romm;
@@ -95,6 +96,7 @@ enum Setting {
     RommSync,
     /// Turn RomM save syncing on or off.
     RommSaves,
+    Discord,
 }
 
 /// The full-screen game page (right-click or Options). `focus` walks Play, Favorite, Change cover, Back, then the cover choices.
@@ -173,6 +175,7 @@ fn setting_place(setting: Setting) -> (usize, usize) {
         Setting::RommSaves => (5, 1),
         Setting::Palette(_) => (6, 0),
         Setting::Backdrop(_) | Setting::SquareCovers(_) => (6, 1),
+        Setting::Discord => (7, 1),
         Setting::Update => (8, 0),
     }
 }
@@ -189,6 +192,7 @@ fn settings_items() -> Vec<Setting> {
     items.extend((0..PALETTES.len()).map(Setting::Palette));
     items.extend([appearance::Backdrop::Solid, appearance::Backdrop::Color, appearance::Backdrop::Cover].map(Setting::Backdrop));
     items.extend([Setting::SquareCovers(false), Setting::SquareCovers(true)]);
+    items.push(Setting::Discord);
     items.push(Setting::Update);
     items
 }
@@ -828,6 +832,7 @@ impl Hub {
         let open = self.running.as_mut().is_some_and(|r| r.is_open());
         if let Some(running) = self.running.take_if(|_| !open) {
             running.record_playtime();
+            discord::clear();
             if let Some((game, remote)) = running.game().and_then(|p| Some((self.games.iter().find(|g| g.path == p)?.clone(), self.remote.get(p)?.clone()))) {
                 let config = self.config.clone();
                 // Best effort: a failed upload just waits for the next session.
@@ -881,6 +886,9 @@ impl Hub {
         self.message = match emu::launch(&self.config, game) {
             Ok(running) => {
                 self.running = Some(running);
+                if self.config.discord {
+                    discord::playing(&game.title(), self.systems.iter().find(|s| s.id == game.system).map_or("", |s| s.name.as_str()));
+                }
                 format!("Launched {}", game.title())
             }
             Err(error) => error,
@@ -1734,6 +1742,13 @@ impl Hub {
             Setting::RommSaves => {
                 self.config.romm_saves = !self.config.romm_saves;
                 self.message = self.config.save().err().unwrap_or_default();
+            }
+            Setting::Discord => {
+                self.config.discord = !self.config.discord;
+                self.message = self.config.save().err().unwrap_or_default();
+                if !self.config.discord {
+                    discord::clear();
+                }
             }
             Setting::UnhideGames => {
                 for options in self.game_options.values_mut() {
@@ -2602,6 +2617,12 @@ impl Hub {
             cx,
         )));
 
+        let discord_card = card().child(setting_row("Show what I'm playing", "Shows the game and a timer on your Discord profile while it runs. Needs the Discord app open.").child(self.setting_button(
+            Setting::Discord,
+            Button::new("discord").label(if self.config.discord { "On" } else { "Off" }).selected(self.config.discord),
+            cx,
+        )));
+
         let update_card = card().child(
             setting_row(
                 &format!("EmuHub {}", env!("CARGO_PKG_VERSION")),
@@ -2624,7 +2645,7 @@ impl Hub {
             4 => sections().child(section("Art sources", art_db)).child(section("API keys", art_keys)),
             5 => sections().child(section("Server", romm_server)).child(section("Sync", romm_sync)),
             6 => sections().child(section("Theme", looks_theme)).child(section("Covers and background", looks_more)),
-            7 => sections().child(section("Paths", advanced)),
+            7 => sections().child(section("Paths", advanced)).child(section("Discord", discord_card)),
             _ => sections().child(section("Updates", update_card)),
         };
         let mut categories = div().w(px(200.)).flex_none().p_3().flex().flex_col().gap_1().border_r_1().border_color(rgba(0xffffff14));
