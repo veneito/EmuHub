@@ -334,17 +334,16 @@ fn sections() -> Div {
     div().flex().flex_col().gap_5()
 }
 
-/// Grid placeholder for a game without art: a muted card tinted by its system, with the system's short name above the title.
-fn cover_card(title: &str, system_id: &str) -> Div {
+/// Grid placeholder for a game without art: a muted card tinted by its system, naming the system.
+/// The title is already under the card, so it isn't repeated here.
+fn cover_card(system_id: &str) -> Div {
     let hue = (system_id.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) % 360) as f32 / 360.;
     div()
         .flex()
-        .flex_col()
-        .justify_between()
-        .p_3()
+        .items_center()
+        .justify_center()
         .bg(hsla(hue, 0.22, 0.17, 1.))
-        .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(hsla(hue, 0.5, 0.65, 1.)).child(system_id.to_uppercase()))
-        .child(div().text_size(px(14.)).line_clamp(4).text_color(hsla(hue, 0.15, 0.85, 1.)).child(title.to_owned()))
+        .child(div().text_size(px(26.)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(hue, 0.45, 0.55, 1.)).child(system_id.to_uppercase()))
 }
 
 fn heading(text: &str) -> Div {
@@ -635,7 +634,7 @@ impl Hub {
                     Some(FAVORITES) => self.favorites.contains(&g.path),
                     other => other.is_none_or(|s| s == g.system),
                 };
-                in_view && g.name.to_lowercase().contains(&query)
+                in_view && g.matches(&query)
             })
             .collect()
     }
@@ -646,7 +645,7 @@ impl Hub {
         let query = self.query.read(cx).value().to_lowercase();
         let mut rows = vec![];
         for system in &self.systems {
-            let games: Vec<usize> = (0..self.games.len()).filter(|&i| self.games[i].system == system.id && self.games[i].name.to_lowercase().contains(&query)).collect();
+            let games: Vec<usize> = (0..self.games.len()).filter(|&i| self.games[i].system == system.id && self.games[i].matches(&query)).collect();
             if games.is_empty() {
                 continue;
             }
@@ -2364,6 +2363,7 @@ impl Hub {
             .child(fact("Time played", self.playtime.get(&game.path).and_then(|&s| emu::playtime_text(s)).unwrap_or("Never".into())))
             .child(fact("Last played", self.history.get(&game.path).map_or("Never".into(), |&t| emu::ago(t))))
             .child(fact("Platform", system_name(&self.systems, &game.system).to_owned()))
+            .children(game.version().map(|v| fact("Version", v)))
             .child(fact("Favorite", if self.favorites.contains(&game.path) { "Yes" } else { "No" }.into()))
             .child(fact("File", file))
     }
@@ -2696,7 +2696,7 @@ impl Hub {
         if query.is_empty() {
             return self.recent().into_iter().take(SEARCH_RESULTS).collect();
         }
-        (0..self.games.len()).filter(|&i| self.games[i].name.to_lowercase().contains(&query)).take(SEARCH_RESULTS).collect()
+        (0..self.games.len()).filter(|&i| self.games[i].matches(&query)).take(SEARCH_RESULTS).collect()
     }
 
     fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3017,7 +3017,7 @@ impl Hub {
                             })
                             .when(selected, |c| c.hover(|style| style.border_color(rgb(accent))))
                             .child(match &self.covers[index] {
-                                None => cover_card(&game.title(), &game.system).size_full().into_any_element(),
+                                None => cover_card(&game.system).size_full().into_any_element(),
                                 Some(_) => self.cover(index, 150.),
                             }),
                     )

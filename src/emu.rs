@@ -127,6 +127,27 @@ pub struct Game {
 }
 
 impl Game {
+    /// Whether a lowercase search matches the file name or the cleaned title.
+    pub fn matches(&self, query: &str) -> bool {
+        self.name.to_lowercase().contains(query) || self.title().to_lowercase().contains(query)
+    }
+
+    /// The version or revision the file name carries, if any: "v0.4.0.3673", "Rev 1", "v1.1".
+    pub fn version(&self) -> Option<String> {
+        let n = self.name.as_str();
+        if !n.contains(' ') {
+            // Scene names put it before the site tag: Name.v0.4.0.3673.RexaGames.com, NameV3.2.5.ZeiGames.com.
+            let b = n.as_bytes();
+            let at = (1..b.len().saturating_sub(1)).find(|&i| b[i + 1].is_ascii_digit() && matches!(b[i], b'v' | b'V') && (b[i - 1].is_ascii_lowercase() || matches!(b[i - 1], b'.' | b'_' | b'-')))?;
+            let ver: String = n[at + 1..].split(|c: char| !(c.is_ascii_alphanumeric() || c == '.')).next()?.to_owned();
+            // The site tag ("ZeiGames.com") follows the digits after a dot; keep only the leading numeric parts.
+            let parts: Vec<&str> = ver.split('.').take_while(|p| p.chars().next().is_some_and(|c| c.is_ascii_digit())).collect();
+            return (!parts.is_empty()).then(|| format!("v{}", parts.join(".")));
+        }
+        // No-Intro style tags: "(Rev 1)", "(v1.1)", "[v1.2]".
+        n.split(['(', '[']).skip(1).filter_map(|g| g.split([')', ']']).next()).find(|g| g.starts_with("Rev ") || (g.starts_with('v') && g[1..].starts_with(|c: char| c.is_ascii_digit()))).map(str::to_owned)
+    }
+
     /// Display name: scene-release folder names ("AiSocietyV3.2.5.ZeiGames.com") become "Ai Society".
     /// Names with spaces are real titles and stay as they are.
     pub fn title(&self) -> String {
@@ -1914,6 +1935,17 @@ pub fn fetch_snap(game: &Game) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reads_versions() {
+        let v = |name: &str| Game { system: "pc".into(), name: name.into(), path: PathBuf::new() }.version();
+        assert_eq!(v("AlchemyFactory.v0.4.0.3673.RexaGames.com").as_deref(), Some("v0.4.0.3673"));
+        assert_eq!(v("AiSocietyV3.2.5.ZeiGames.com").as_deref(), Some("v3.2.5"));
+        assert_eq!(v("Advance Wars (USA) (Rev 1)").as_deref(), Some("Rev 1"));
+        assert_eq!(v("Game (v1.1)").as_deref(), Some("v1.1"));
+        assert_eq!(v("Duck Hunt (World)"), None);
+        assert_eq!(v("Blender"), None);
+    }
+
     #[test]
     fn cleans_release_titles() {
         let t = |n: &str| super::Game { system: String::new(), name: n.into(), path: Default::default() }.title();
