@@ -336,8 +336,12 @@ fn sections() -> Div {
 
 /// Grid placeholder for a game without art: a muted card tinted by its system, naming the system.
 /// The title is already under the card, so it isn't repeated here.
+fn system_hue(system_id: &str) -> f32 {
+    (system_id.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) % 360) as f32 / 360.
+}
+
 fn cover_card(system_id: &str) -> Div {
-    let hue = (system_id.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) % 360) as f32 / 360.;
+    let hue = system_hue(system_id);
     div()
         .flex()
         .items_center()
@@ -2298,11 +2302,13 @@ impl Hub {
         pane.child(
             div()
                 .relative()
-                // Most of the page, growing with the window.
-                .h(relative(0.65))
-                .min_h(px(300.))
+                // About half the page, so the title, buttons and facts fit without scrolling in a small window.
+                .h(relative(0.5))
+                .min_h(px(220.))
                 .flex_none()
                 .overflow_hidden()
+                // Without art the area takes its system's tint instead of staying blank.
+                .when(art.is_none(), |d| d.bg(hsla(system_hue(&game.system), 0.22, 0.17, 1.)))
                 .children(art.map(|art| div().absolute().inset_0().opacity(0.6).child(img(art).size_full().object_fit(ObjectFit::Cover))))
                 // The logo sits on the background's right side, clear of the title and buttons.
                 .children(Some(emu::art_path(game, emu::Art::Logo)).filter(|l| l.exists()).map(|logo| {
