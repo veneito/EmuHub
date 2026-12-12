@@ -16,6 +16,9 @@ pub struct Remote {
     /// RomM's cover path on the server (/assets/romm/resources/…); empty when the server has none.
     #[serde(default)]
     pub cover: String,
+    /// RomM's version or revision tag ("v1.1", "Rev 2"); empty when the file name has none.
+    #[serde(default)]
+    pub version: String,
 }
 
 #[derive(Deserialize)]
@@ -34,6 +37,8 @@ struct Rom {
     #[serde(default)]
     has_simple_single_file: bool,
     path_cover_large: Option<String>,
+    version: Option<String>,
+    revision: Option<String>,
 }
 
 /// Fails fast when the server is away; a read only times out after 15 s of silence, so big downloads are fine.
@@ -71,7 +76,7 @@ pub fn sync(cfg: &Config) -> Result<usize, String> {
         offset += got;
         all.extend(page.items.into_iter().filter(|r| r.has_simple_single_file && !r.fs_name.to_lowercase().starts_with("[bios]") && safe_name(&r.fs_name) && known.contains(&r.platform_fs_slug)).map(|r| {
             let name = Path::new(&r.fs_name).file_stem().map_or(r.fs_name.clone(), |s| s.to_string_lossy().into_owned());
-            Remote { id: r.id, system: r.platform_fs_slug, name: name, file: r.fs_name, size: r.fs_size_bytes, cover: r.path_cover_large.unwrap_or_default() }
+            Remote { id: r.id, system: r.platform_fs_slug, name: name, file: r.fs_name, size: r.fs_size_bytes, cover: r.path_cover_large.unwrap_or_default(), version: r.version.filter(|v| !v.is_empty()).or(r.revision.filter(|v| !v.is_empty()).map(|v| format!("Rev {v}"))).unwrap_or_default() }
         }));
         if got == 0 || offset >= page.total {
             break;

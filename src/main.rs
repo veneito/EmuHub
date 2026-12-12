@@ -2369,7 +2369,7 @@ impl Hub {
             .child(fact("Time played", self.playtime.get(&game.path).and_then(|&s| emu::playtime_text(s)).unwrap_or("Never".into())))
             .child(fact("Last played", self.history.get(&game.path).map_or("Never".into(), |&t| emu::ago(t))))
             .child(fact("Platform", system_name(&self.systems, &game.system).to_owned()))
-            .children(game.version().map(|v| fact("Version", v)))
+            .children(game.version().or_else(|| self.remote.get(&game.path).map(|r| r.version.clone()).filter(|v| !v.is_empty())).map(|v| fact("Version", v)))
             .child(fact("Favorite", if self.favorites.contains(&game.path) { "Yes" } else { "No" }.into()))
             .child(fact("File", file))
     }
