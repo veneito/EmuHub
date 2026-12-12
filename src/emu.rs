@@ -114,6 +114,50 @@ pub struct Game {
     pub path: PathBuf,
 }
 
+impl Game {
+    /// Display name: scene-release folder names ("AiSocietyV3.2.5.ZeiGames.com") become "Ai Society".
+    /// Names with spaces are real titles and stay as they are.
+    pub fn title(&self) -> String {
+        let n = self.name.as_str();
+        if n.contains(' ') {
+            return n.to_owned();
+        }
+        let mut s = n;
+        if s.len() > 4 && s.is_char_boundary(s.len() - 4) && s[s.len() - 4..].eq_ignore_ascii_case(".com") {
+            s = &s[..s.len() - 4];
+            if let Some((head, _)) = s.rsplit_once('.') {
+                s = head;
+            }
+        }
+        // Cut at the version: ".v0.4", "_v2" or CamelCase "V3".
+        let chars: Vec<(usize, char)> = s.char_indices().collect();
+        let cut = (1..chars.len().saturating_sub(1)).find(|&i| {
+            let (prev, c, next) = (chars[i - 1].1, chars[i].1, chars[i + 1].1);
+            next.is_ascii_digit() && ((c == 'v' && matches!(prev, '.' | '_' | '-')) || (c == 'V' && (prev.is_lowercase() || matches!(prev, '.' | '_' | '-'))))
+        });
+        if let Some(i) = cut {
+            s = &s[..chars[i].0];
+        }
+        let mut out = String::new();
+        let mut prev = ' ';
+        for c in s.chars() {
+            if matches!(c, '.' | '_') {
+                if !out.ends_with(' ') {
+                    out.push(' ');
+                }
+            } else {
+                if c.is_uppercase() && prev.is_lowercase() {
+                    out.push(' ');
+                }
+                out.push(c);
+            }
+            prev = c;
+        }
+        let out = out.trim();
+        if out.is_empty() { n.to_owned() } else { out.to_owned() }
+    }
+}
+
 pub fn systems() -> Vec<System> {
     serde_json::from_str(SYSTEMS_JSON).expect("systems.json is valid")
 }
@@ -1831,6 +1875,19 @@ pub fn fetch_snap(game: &Game) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cleans_release_titles() {
+        let t = |n: &str| super::Game { system: String::new(), name: n.into(), path: Default::default() }.title();
+        assert_eq!(t("AiSocietyV3.2.5.ZeiGames.com"), "Ai Society");
+        assert_eq!(t("AlchemyFactory.v0.4.0.3673.RexaGames.com"), "Alchemy Factory");
+        assert_eq!(t("ancientkingdoms.v0.9.5.4.RexaGames.com"), "ancientkingdoms");
+        assert_eq!(t("Paralives.v0.1.6b.ZeiGames.com"), "Paralives");
+        assert_eq!(t("Proyecto Reloaded The Last Beta"), "Proyecto Reloaded The Last Beta");
+        assert_eq!(t("Duck Hunt (World)"), "Duck Hunt (World)");
+        assert_eq!(t("Advance Wars (USA) (Rev 1)"), "Advance Wars (USA) (Rev 1)");
+        assert_eq!(t("Dev2"), "Dev2");
+    }
+
     #[test]
     fn copies_old_melonds_save_once() {
         let dir = std::env::temp_dir().join("emuhub_melonds_test");
