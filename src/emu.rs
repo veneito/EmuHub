@@ -582,13 +582,22 @@ pub fn steam_games() -> Vec<Game> {
 /// program or shortcut is a game, and so is each subfolder (a copied game), started by its main .exe.
 pub fn pc_games(cfg: &Config) -> Vec<Game> {
     let mut games = if cfg.hide_steam { Vec::new() } else { steam_games() };
+    let cache_file = config_dir().join("pc_exes.json");
+    let mut cached: std::collections::HashMap<PathBuf, PathBuf> = std::fs::read(&cache_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let mut changed = false;
     for folder in std::iter::once(cfg.roms_dir.join(PC)).chain(cfg.pc_folders.iter().cloned()) {
         let Ok(entries) = std::fs::read_dir(&folder) else { continue };
         for path in entries.flatten().map(|e| e.path()) {
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
             if path.is_dir() {
                 let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                if let Some(exe) = main_exe(&path) {
+                // Walking a big game folder for its .exe takes seconds, so the answer is remembered.
+                // shortcut: a cached .exe is kept while it exists; delete pc_exes.json to look again.
+                let found = cached.get(&path).filter(|e| e.is_file()).cloned().or_else(|| main_exe(&path));
+                if let Some(exe) = &found {
+                    changed |= cached.insert(path.clone(), exe.clone()).as_ref() != Some(exe);
+                }
+                if let Some(exe) = found {
                     games.push(Game { system: PC.to_owned(), name, path: exe });
                 }
             } else if PC_EXTS.contains(&ext.as_str()) {
@@ -596,6 +605,9 @@ pub fn pc_games(cfg: &Config) -> Vec<Game> {
                 games.push(Game { system: PC.to_owned(), name, path });
             }
         }
+    }
+    if changed {
+        let _ = write_atomic(&cache_file, &serde_json::to_vec(&cached).unwrap());
     }
     games
 }
@@ -1541,6 +1553,9 @@ fn libretro_media(sys: &System, folder: &str, name: &str) -> String {
 
 /// Every box-art name libretro has for a system, cached on disk because the listing is about 2 MB.
 fn libretro_names(sys: &System) -> Vec<String> {
+    // Parallel cover jobs would each download the same 2 MB listing; one goes first, the rest read its cache.
+    static FETCHING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one_at_a_time = FETCHING.lock().unwrap_or_else(|e| e.into_inner());
     let cache = config_dir().join("listings").join(format!("{}.txt", sys.id));
     // shortcut: the listing is cached forever; delete the listings folder to pick up newly added libretro art.
     let text = match std::fs::read_to_string(&cache) {
