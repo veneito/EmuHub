@@ -9,7 +9,7 @@ use emu::{Config, Game, System};
 use gamepad::Pad;
 use gpui::{prelude::*, *};
 use gpui_component::{
-    Disableable, Root, Selectable, Sizable, Theme, ThemeMode, TitleBar,
+    Disableable, Icon, Root, Selectable, Sizable, Theme, ThemeMode, TitleBar,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
 };
@@ -302,6 +302,19 @@ fn tile(name: &str, size: f32) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(px(size * 0.42))
         .child(name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default())
+}
+
+/// Grid placeholder for a game without art: a muted card tinted by its system, with the system's short name above the title.
+fn cover_card(title: &str, system_id: &str) -> Div {
+    let hue = (system_id.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) % 360) as f32 / 360.;
+    div()
+        .flex()
+        .flex_col()
+        .justify_between()
+        .p_3()
+        .bg(hsla(hue, 0.22, 0.17, 1.))
+        .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(hsla(hue, 0.5, 0.65, 1.)).child(system_id.to_uppercase()))
+        .child(div().text_size(px(14.)).line_clamp(4).text_color(hsla(hue, 0.15, 0.85, 1.)).child(title.to_owned()))
 }
 
 fn heading(text: &str) -> Div {
@@ -2051,8 +2064,8 @@ impl Hub {
             .child(div().text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).child(title))
             .child(div().text_color(rgb(MUTED)).child(format!("{} game{}", visible.len(), if visible.len() == 1 { "" } else { "s" })))
             .child(div().flex_1())
-            .child(Button::new("rescan").small().label("Rescan").on_click(cx.listener(|view, _, _, cx| view.rescan(cx))))
-            .child(Button::new("open-library").small().label("Open").on_click(cx.listener(|view, _, _, cx| {
+            .child(Button::new("rescan").small().icon(Icon::empty().path("icons/refresh.svg")).label("Rescan library").on_click(cx.listener(|view, _, _, cx| view.rescan(cx))))
+            .child(Button::new("open-library").small().icon(Icon::empty().path("icons/folder.svg")).label("Open folder").on_click(cx.listener(|view, _, _, cx| {
                 // The system's ROM folder, or the whole ROM folder for All games and Favorites.
                 let dir = match view.system.as_deref() {
                     Some(id) if id != FAVORITES => view.config.roms_dir.join(id),
@@ -2381,7 +2394,7 @@ impl Hub {
                     div()
                         .flex()
                         .gap_2()
-                        .child(self.setting_button(Setting::EmulatorFolder(i), Button::new(("emu-folder", i)).label("Open folder"), cx))
+                        .child(self.setting_button(Setting::EmulatorFolder(i), Button::new(("emu-folder", i)).icon(Icon::empty().path("icons/folder.svg")).label("Open folder"), cx))
                         .child(self.setting_button(Setting::PickEmulator(i), Button::new(("pick-emu", i)).label("Choose…"), cx))
                         .child(self.setting_button(Setting::EmulatorSite(i), Button::new(("emu-site", i)).label("Website"), cx)),
                 ),
@@ -2788,6 +2801,7 @@ impl Hub {
         let start = row * self.columns.max(1);
         let end = (start + self.columns.max(1)).min(self.visible_cache.len());
         let accent = self.appearance.accent;
+        let mixed = self.system.as_deref().is_none_or(|id| id == FAVORITES);
         let mut cards = div().h(px(325.)).flex().gap_5().px_6();
         for &index in &self.visible_cache[start..end] {
             let game = &self.games[index];
@@ -2800,6 +2814,7 @@ impl Hub {
                     .flex_col()
                     .gap_2()
                     .cursor_pointer()
+                    .active(|style| style.opacity(0.8))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |view, _: &MouseDownEvent, _, cx| {
@@ -2816,10 +2831,12 @@ impl Hub {
                     }))
                     .child(
                         div()
+                            .id(("cover", index))
                             .w(px(150.))
                             .h(px(225.))
                             .flex_none()
                             .rounded(self.cover_corners())
+                            .hover(|style| style.border_color(rgba(0xffffff50)))
                             .overflow_hidden()
                             .border_2()
                             // Bright when the controller is in the grid, dim while it's in the side menu.
@@ -2828,10 +2845,14 @@ impl Hub {
                                 (true, false) => rgba((accent << 8) | 0x60),
                                 _ => rgba(0xffffff14),
                             })
-                            .child(self.cover(index, 150.)),
+                            .when(selected, |c| c.hover(|style| style.border_color(rgb(accent))))
+                            .child(match &self.covers[index] {
+                                None => cover_card(&game.name, &game.system).size_full().into_any_element(),
+                                Some(_) => self.cover(index, 150.),
+                            }),
                     )
                     .child(div().h(px(40.)).text_size(px(14.)).line_clamp(2).child(game.name.clone()))
-                    .child(div().text_xs().text_color(rgb(MUTED)).child(system_name(&self.systems, &game.system).to_owned())),
+                    .when(mixed, |card| card.child(div().text_xs().text_color(rgb(MUTED)).child(system_name(&self.systems, &game.system).to_owned()))),
             );
         }
         cards
