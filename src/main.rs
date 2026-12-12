@@ -857,7 +857,7 @@ impl Hub {
         self.message = match emu::launch(&self.config, game) {
             Ok(running) => {
                 self.running = Some(running);
-                format!("Launched {}", game.name)
+                format!("Launched {}", game.title())
             }
             Err(error) => error,
         };
@@ -1228,7 +1228,7 @@ impl Hub {
         let game = self.games[details.game].clone();
         let choices = self.emulator_choices(&game);
         let Some(choice) = choices.get(n).cloned() else { return };
-        self.message = format!("{} now uses {}.", game.name, emu::emulator(&choice).map_or(choice.as_str(), |e| e.name));
+        self.message = format!("{} now uses {}.", game.title(), emu::emulator(&choice).map_or(choice.as_str(), |e| e.name));
         // Back at the system's own choice, nothing needs saving.
         let emulator = (n != 0).then_some(choice);
         self.set_game_option(game.path, |o| o.emulator = emulator, cx);
@@ -1278,7 +1278,7 @@ impl Hub {
                     .bg(self.appearance.fill(0x101e23))
                     .border_1()
                     .border_color(rgba(0xffffff14))
-                    .child(div().text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).child(format!("Run {} with", game.name)))
+                    .child(div().text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).child(format!("Run {} with", game.title())))
                     .child(list),
             )
     }
@@ -1342,7 +1342,7 @@ impl Hub {
                     if let Ok(Ok(Some(mut paths))) = picked.await {
                         let _ = this.update(cx, |view, cx| {
                             let program = paths.remove(0);
-                            view.message = format!("{} now starts {}.", game.name, program.display());
+                            view.message = format!("{} now starts {}.", game.title(), program.display());
                             view.set_game_option(game.path.clone(), |o| o.program = Some(program), cx);
                             cx.notify();
                         });
@@ -1352,7 +1352,7 @@ impl Hub {
             }
             5 => {}
             6 => {
-                self.message = format!("{} hidden. Settings → Setup → Hidden games brings it back.", game.name);
+                self.message = format!("{} hidden. Settings → Setup → Hidden games brings it back.", game.title());
                 self.set_game_option(game.path.clone(), |o| o.hidden = true, cx);
             }
             7 => self.details = None,
@@ -1377,7 +1377,7 @@ impl Hub {
         let art = if cover.exists() {
             img(cover).size_full().rounded(self.cover_corners()).object_fit(ObjectFit::Cover).into_any_element()
         } else {
-            tile(&game.name, 160.).size_full().rounded(self.cover_corners()).into_any_element()
+            tile(&game.title(), 160.).size_full().rounded(self.cover_corners()).into_any_element()
         };
         let focused = |i: usize| details.focus == i;
         // Round icon buttons with a label underneath; Play is filled with the accent color.
@@ -1461,7 +1461,7 @@ impl Hub {
                                     ),
                             )
                             .child(heading(system_name(&self.systems, &game.system)))
-                            .child(div().text_size(px(40.)).font_weight(FontWeight::SEMIBOLD).child(game.name.clone()))
+                            .child(div().text_size(px(40.)).font_weight(FontWeight::SEMIBOLD).child(game.title()))
                             .child(self.played_rows(&game.path))
                             .child(div().text_xs().text_color(rgb(MUTED)).child(game.path.display().to_string()))
                             .child(buttons),
@@ -2303,7 +2303,7 @@ impl Hub {
                 .gap_4()
                 // Pulled up over the art's fade, like Playnite's title.
                 .mt(px(-56.))
-                .child(div().text_size(px(30.)).font_weight(FontWeight::SEMIBOLD).line_clamp(2).child(game.name.clone()))
+                .child(div().text_size(px(30.)).font_weight(FontWeight::SEMIBOLD).line_clamp(2).child(game.title()))
                 .child(self.game_actions(index, cx))
                 .child(self.game_facts(index).max_w(px(520.))),
         )
@@ -2715,7 +2715,7 @@ impl Hub {
                 self.nav_row(("search", n), n == pick)
                     .h(px(56.))
                     .child(div().w(px(32.)).h(px(44.)).flex_none().rounded_sm().overflow_hidden().child(self.cover(index, 32.)))
-                    .child(div().flex_1().min_w_0().truncate().child(game.name.clone()))
+                    .child(div().flex_1().min_w_0().truncate().child(game.title()))
                     .child(div().text_xs().text_color(rgb(MUTED)).child(system_name(&self.systems, &game.system).to_owned()))
                     .on_click(cx.listener(move |view, _, window, cx| {
                         view.search = Some(n);
@@ -2921,7 +2921,7 @@ impl Hub {
         match &self.covers[index] {
             // overflow_hidden doesn't clip to rounded corners in GPUI, so the image is rounded itself.
             Some(cover) => img(cover.clone()).size_full().rounded(self.cover_corners()).object_fit(ObjectFit::Cover).into_any_element(),
-            None => tile(&self.games[index].name, size).size_full().rounded(self.cover_corners()).into_any_element(),
+            None => tile(&self.games[index].title(), size).size_full().rounded(self.cover_corners()).into_any_element(),
         }
     }
 
@@ -2999,7 +2999,7 @@ impl Hub {
                             })
                             .child(self.cover(index, 150.)),
                     )
-                    .child(div().h(px(40.)).text_size(px(14.)).line_clamp(2).child(game.name.clone()))
+                    .child(div().h(px(40.)).text_size(px(14.)).line_clamp(2).child(game.title()))
                     .child(div().text_xs().text_color(rgb(MUTED)).child(system_name(&self.systems, &game.system).to_owned())),
             );
         }
@@ -3033,7 +3033,7 @@ impl Hub {
                 Some(icon) => div().w(px(18.)).h(px(24.)).flex_none().flex().items_center().child(img(icon).size(px(18.)).object_fit(ObjectFit::Contain)),
                 None => div().w(px(18.)).h(px(24.)).flex_none().rounded_sm().overflow_hidden().child(self.cover(index, 18.)),
             })
-            .child(div().flex_1().min_w_0().truncate().child(game.name.clone()))
+            .child(div().flex_1().min_w_0().truncate().child(game.title()))
             .children(self.favorites.contains(&game.path).then(|| icon("heart-filled", 14., rgb(accent))))
             .on_mouse_down(
                 MouseButton::Right,
@@ -3132,7 +3132,7 @@ impl Hub {
         };
         let (title, facts) = match hero {
             Some(game) => (
-                game.name.clone(),
+                game.title(),
                 div()
                     .flex()
                     .flex_wrap()
@@ -3226,7 +3226,7 @@ impl Hub {
         }
 
         let focused_name = |row: usize, games: &[usize]| match self.focus {
-            Focus::Home(r, c) if r == row => games.get(c).map(|&i| self.games[i].name.clone()),
+            Focus::Home(r, c) if r == row => games.get(c).map(|&i| self.games[i].title()),
             _ => None,
         };
         let mut page = div()
