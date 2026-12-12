@@ -268,6 +268,8 @@ struct Hub {
     steam_stats: std::collections::HashMap<std::path::PathBuf, (u64, u64)>,
     favorites: std::collections::HashSet<std::path::PathBuf>,
     message: String,
+    /// Covers fetched so far and the total, while a cover pass runs (drives the toast's progress bar).
+    cover_progress: Option<(usize, usize)>,
     /// The message shown as a toast and when it appeared, so it can fade away on its own.
     toast: (String, std::time::Instant, usize),
     /// A newer release, once the startup check finds one, and the top-right popup's state.
@@ -486,7 +488,7 @@ impl Hub {
                     cx.notify();
                 }
                 // Messages still in progress ("Downloading cores…") stay until they're replaced.
-                if !view.message.is_empty() && !view.message.ends_with('…') && view.toast.1.elapsed().as_secs() >= 4 {
+                if !view.message.is_empty() && !view.message.ends_with('…') && view.toast.1.elapsed().as_secs() >= if is_error(&view.message) { 8 } else { 4 } {
                     view.message.clear();
                     cx.notify();
                 }
@@ -548,6 +550,7 @@ impl Hub {
             steam_stats: Default::default(),
             favorites: emu::load_favorites(),
             message: String::new(),
+            cover_progress: None,
             toast: (String::new(), std::time::Instant::now(), 0),
             update: None,
             update_state: UpdateState::Hidden,
@@ -710,7 +713,10 @@ impl Hub {
         let cached: Vec<std::path::PathBuf> = self.covers.iter().flatten().cloned().collect();
         let key = self.config.steamgriddb_key.clone();
         let tgdb = self.config.thegamesdb_key.clone();
+        let total = missing.len();
+        self.cover_progress = (total > 0).then_some((0, total));
         cx.spawn(async move |this, cx| {
+            let mut done = 0;
             // 8 downloads at a time, redrawing once per batch.
             for batch in missing.chunks(8) {
                 let tasks: Vec<_> = batch
@@ -725,10 +731,12 @@ impl Hub {
                 for task in tasks {
                     got.push(task.await);
                 }
+                done += batch.len();
                 let alive = this.update(cx, |view, cx| {
                     if view.cover_pass != pass {
                         return false;
                     }
+                    view.cover_progress = (done < total).then_some((done, total));
                     for (index, path, cover) in got {
                         if let Some(cover) = cover.filter(|_| view.games.get(index).is_some_and(|g| g.path == path)) {
                             view.covers[index] = Some(cover);
@@ -3128,7 +3136,7 @@ impl Hub {
             // Same width as the message on the right, so the hints stay centered.
             .child(div().w(px(300.)))
             .child(self.hint_bar())
-            .child(div().w(px(300.)).text_xs().text_right().text_color(rgb(MUTED)).child(format!("{} games", self.games.len())))
+            .child(div().w(px(300.)))
     }
 
     /// The latest message as a card above the bottom bar's right end, sliding up as it appears,
@@ -3170,6 +3178,22 @@ impl Hub {
             .shadow_lg()
             .child(div().flex_1().min_w_0().child(self.message.clone()))
             .child(close);
+        // Quiet accent on the left edge: amber for problems, theme teal otherwise.
+        let accent = if is_error(&self.message) { 0xe0a458 } else { 0x4fb3a5 };
+        // Thin bar along the bottom while something runs: filled for covers, sliding otherwise.
+        let working = self.message.ends_with('…') || self.busy;
+        let bar = working.then(|| {
+            let track = div().absolute().left_0().right_0().bottom_0().h(px(2.)).overflow_hidden();
+            match self.cover_progress {
+                Some((d, t)) if t > 0 => track.child(div().h_full().w(relative(d as f32 / t as f32)).bg(rgb(accent))),
+                _ => track.child(div().absolute().h_full().w(px(90.)).bg(rgb(accent)).with_animation(
+                    "toast-bar",
+                    Animation::new(std::time::Duration::from_millis(1200)).repeat(),
+                    |d, t| d.left(px(-90. + 454. * t)),
+                )),
+            }
+        });
+        let card = card.relative().border_l_2().border_color(rgb(accent)).overflow_hidden().children(bar);
         Some(
             card.with_animation(("toast", self.toast.2), Animation::new(std::time::Duration::from_millis(400)).with_easing(ease_out_quint()), |card, t| {
                 card.bottom(px(76. + 14. - 16. * (1. - t))).opacity(t)
@@ -3340,4 +3364,9 @@ fn main() {
         .detach();
         cx.activate(true);
     });
+}
+
+/// Failure messages get the amber accent and stay longer.
+fn is_error(message: &str) -> bool {
+    ["Could not", "could not", "Couldn't", "failed", "Failed", "error", "Error", "not found"].iter().any(|w| message.contains(w))
 }
