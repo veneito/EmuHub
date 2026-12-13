@@ -253,8 +253,6 @@ struct Hub {
     visible_cache: Vec<usize>,
     /// The sidebar list's rows this frame, with system headers.
     rows_cache: Vec<LibRow>,
-    /// Systems whose group is open in the sidebar; they all start closed.
-    expanded: std::collections::HashSet<String>,
     /// The library shows the selected game's page instead of the grid (a game was clicked).
     showing_game: bool,
     /// The game page button the controller is on: 0 Play, 1 More, 2 Favorite.
@@ -342,6 +340,18 @@ fn sections() -> Div {
 /// The title is already under the card, so it isn't repeated here.
 fn system_hue(system_id: &str) -> f32 {
     (system_id.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) % 360) as f32 / 360.
+}
+
+/// A sidebar icon by kind of hardware.
+fn system_glyph(id: &str) -> &'static str {
+    match id {
+        "gb" | "gbc" | "gba" | "nds" | "n3ds" | "switch" | "gamegear" | "psp" | "wonderswan" | "wonderswancolor" | "pico8" | "wasm4" => "handheld",
+        "psx" | "ps2" | "ps3" | "gc" | "wii" | "wiiu" | "xbox" | "segacd" | "pcenginecd" | "neogeocd" | "dreamcast" => "disc",
+        "nes" | "snes" | "n64" | "genesis" | "mastersystem" | "pcengine" | "sega32xna" | "atari2600" | "atari5200" | "colecovision" | "videopac" | "vectrex" => "cartridge",
+        "fbneo" | "neogeo" | "cps1" | "cps2" | "naomi" | "atomiswave" => "arcade",
+        "pc" | "atari800" | "msx2" | "c64" | "amiga" => "monitor",
+        _ => "gamepad",
+    }
 }
 
 fn cover_card(system_id: &str) -> Div {
@@ -583,7 +593,6 @@ impl Hub {
             side_scroll: UniformListScrollHandle::new(),
             visible_cache: vec![],
             rows_cache: vec![],
-            expanded: Default::default(),
             showing_game: false,
             game_button: 0,
             snaps_tried: Default::default(),
@@ -658,20 +667,12 @@ impl Hub {
                 continue;
             }
             rows.push(LibRow::Header(system.id.clone(), games.len()));
-            if !query.is_empty() || self.expanded.contains(&system.id) {
+            // Games only list here while searching; otherwise the grid is where they live.
+            if !query.is_empty() {
                 rows.extend(games.into_iter().map(LibRow::Game));
             }
         }
         rows
-    }
-
-    /// Header clicked: opens its group and shows the system's grid; clicking the open, shown system closes it.
-    fn pick_system(&mut self, system: &str) {
-        if self.view == View::Library && self.system.as_deref() == Some(system) && !self.showing_game && self.expanded.remove(system) {
-            return;
-        }
-        self.expanded.insert(system.to_owned());
-        self.show(&MenuItem::Library(Some(system.to_owned())));
     }
 
     /// A game clicked: the library shows its page.
@@ -1007,12 +1008,6 @@ impl Hub {
                 }
             }
             (Focus::Menu(i), Pad::Confirm | Pad::Right) => {
-                match &menu[i] {
-                    MenuItem::Library(Some(system)) if system != FAVORITES => {
-                        self.expanded.insert(system.clone());
-                    }
-                    _ => {}
-                }
                 self.show(&menu[i]);
                 if menu[i] == MenuItem::Settings {
                     self.focus = Focus::SettingsCat(self.settings_cat);
@@ -2971,7 +2966,6 @@ impl Hub {
         match &self.rows_cache[row] {
             LibRow::Game(index) => self.list_row(*index, cx),
             LibRow::Header(system, count) => {
-                let open = self.expanded.contains(system) || !self.query.read(cx).value().is_empty();
                 let shown = self.view == View::Library && self.system.as_ref() == Some(system) && !self.showing_game;
                 let focused = self.menu().iter().position(|m| *m == MenuItem::Library(Some(system.clone()))).is_some_and(|i| self.focus == Focus::Menu(i));
                 let pick = system.clone();
@@ -2980,11 +2974,22 @@ impl Hub {
                     .ring(self.nav_row(SharedString::from(format!("group-{system}")), shown), focused)
                     .h(px(32.))
                     .w_full()
-                    .child(icon(if open { "chevron-down" } else { "chevron-right" }, 16., rgb(if shown { TEXT } else { MUTED })))
+                    .child(
+                        div()
+                            .w(px(24.))
+                            .h(px(24.))
+                            .flex_none()
+                            .rounded_md()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(hsla(system_hue(system), 0.22, 0.2, 1.))
+                            .child(icon(system_glyph(system), 15., hsla(system_hue(system), 0.5, 0.7, 1.))),
+                    )
                     .child(div().flex_1().min_w_0().truncate().child(system_name(&self.systems, system).to_owned()))
                     .child(div().text_xs().text_color(rgb(MUTED)).child(count.to_string()))
                     .on_click(cx.listener(move |view, _, _, cx| {
-                        view.pick_system(&pick);
+                        view.show(&MenuItem::Library(Some(pick.clone())));
                         cx.notify();
                     }));
                 // 34px like a game row, which uniform_list needs.
@@ -3033,7 +3038,8 @@ impl Hub {
                             .h(px(225.))
                             .flex_none()
                             .rounded(self.cover_corners())
-                            .hover(|style| style.border_color(rgba(0xffffff50)))
+                            .relative()
+                            .hover(|style| style.border_color(rgba(0xffffff50)).top(px(-5.)).shadow_lg())
                             .overflow_hidden()
                             .border_2()
                             // Bright when the controller is in the grid, dim while it's in the side menu.
@@ -3382,28 +3388,54 @@ impl Hub {
                 view.message.clear();
                 cx.notify();
             }));
+        // Like RecompLauncher's overlay: top right, a round icon badge, a small label over the title.
+        let error = is_error(&self.message);
+        let working = self.message.ends_with('…') || self.busy;
+        let (kicker, title, glyph) = match self.message.strip_prefix("Launched ") {
+            Some(game) => ("Launched", game.to_string(), "play"),
+            None if error => ("Problem", self.message.clone(), "info"),
+            None if working => ("Working", self.message.clone(), "cloud"),
+            None => ("EmuHub", self.message.clone(), "info"),
+        };
+        let accent = if error { 0xe0a458 } else { 0x4fb3a5 };
+        let badge = div()
+            .flex_none()
+            .size(px(40.))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(accent << 8 | 0x26))
+            .border_1()
+            .border_color(rgba(accent << 8 | 0x66))
+            .child(icon(glyph, 20., rgb(accent)));
         let card = div()
             .absolute()
-            .bottom(px(76. + 14.))
+            .top(px(14.))
             .right(px(14.))
             .w(px(364.))
             .flex()
             .items_center()
             .gap_3()
-            .pl_4()
+            .pl_3()
             .pr_2()
             .py_3()
-            .rounded_lg()
+            .rounded_xl()
             .bg(self.appearance.fill(0x101e23))
             .border_1()
             .border_color(rgba(0xffffff1f))
             .shadow_lg()
-            .child(div().flex_1().min_w_0().child(self.message.clone()))
+            .child(badge)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_center()
+                    .child(div().text_size(px(12.)).font_weight(FontWeight::BOLD).text_color(rgb(accent)).child(kicker))
+                    .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(title)),
+            )
             .child(close);
-        // Quiet accent on the left edge: amber for problems, theme teal otherwise.
-        let accent = if is_error(&self.message) { 0xe0a458 } else { 0x4fb3a5 };
         // Thin bar along the bottom while something runs: filled for covers, sliding otherwise.
-        let working = self.message.ends_with('…') || self.busy;
         let bar = working.then(|| {
             let track = div().absolute().left_0().right_0().bottom_0().h(px(2.)).overflow_hidden();
             match self.cover_progress {
@@ -3415,10 +3447,10 @@ impl Hub {
                 )),
             }
         });
-        let card = card.relative().border_l_2().border_color(rgb(accent)).overflow_hidden().children(bar);
+        let card = card.overflow_hidden().children(bar);
         Some(
             card.with_animation(("toast", self.toast.2), Animation::new(std::time::Duration::from_millis(400)).with_easing(ease_out_quint()), |card, t| {
-                card.bottom(px(76. + 14. - 16. * (1. - t))).opacity(t)
+                card.right(px(14. - 32. * (1. - t))).opacity(t)
             })
             .into_any_element(),
         )
